@@ -87,40 +87,11 @@ jobs:
             throw "Required SDK $sdkVersion not found under $kitsRoot"
           }
 
-          $umdfRoots = @(
-            (Join-Path $kitsRoot "Include\$sdkVersion\wdf\umdf"),
-            (Join-Path $kitsRoot "Include\wdf\umdf")
-          ) | Where-Object { Test-Path $_ }
-
-          if (-not $umdfRoots -or $umdfRoots.Count -eq 0) {
-            throw "UMDF WDF include root not found for SDK $sdkVersion"
-          }
-
-          $umdfBest =
-            $umdfRoots |
-            ForEach-Object {
-              Get-ChildItem -Path $_ -Directory -ErrorAction SilentlyContinue
-            } |
-            Where-Object {
-              $_.Name -match '^\d+\.\d+$'
-            } |
-            Sort-Object -Property Name -Descending |
-            Select-Object -First 1
-
-          if (-not $umdfBest) {
-            throw "No UMDF version directories found under: $($umdfRoots -join ', ')"
-          }
-
-          $umdfMinor = ($umdfBest.Name -split '\.')[1]
-
           Write-Host "Using WindowsSdkDir: $kitsRoot"
           Write-Host "Using WindowsTargetPlatformVersion: $sdkVersion"
-          Write-Host "Using UMDF version: $($umdfBest.Name)"
-          Write-Host "Using UMDF headers from: $($umdfBest.FullName)"
 
           "kits_root=$kitsRoot" >> $env:GITHUB_OUTPUT
           "sdk_version=$sdkVersion" >> $env:GITHUB_OUTPUT
-          "umdf_minor=$umdfMinor" >> $env:GITHUB_OUTPUT
 
       - name: Build VDD (${{ matrix.platform }})
         shell: pwsh
@@ -134,7 +105,6 @@ jobs:
 
           $kitsRoot = "${{ steps.windows_kit.outputs.kits_root }}"
           $sdkVersion = "${{ steps.windows_kit.outputs.sdk_version }}"
-          $umdfMinor = "${{ steps.windows_kit.outputs.umdf_minor }}"
 
           msbuild $sln `
             /m `
@@ -143,7 +113,6 @@ jobs:
             /p:Platform="${{ matrix.platform }}" `
             /p:WindowsSdkDir="$kitsRoot" `
             /p:WindowsTargetPlatformVersion="$sdkVersion" `
-            /p:UMDF_VERSION_MINOR="$umdfMinor" `
             /p:EnableInfVerif=false `
             /p:RunApiValidator=false `
             /verbosity:minimal
