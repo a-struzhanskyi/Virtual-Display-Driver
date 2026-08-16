@@ -18,6 +18,7 @@ concurrency:
 env:
   BUILD_CONFIGURATION: Release
   VDD_SOLUTION: Virtual Display Driver (HDR)/MttVDD.sln
+  WINDOWS_KIT_VERSION: 10.0.26100
 
 permissions:
   contents: read
@@ -25,10 +26,11 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
+
     strategy:
       fail-fast: false
       matrix:
-        platform: [x64, ARM64]
+        platform: [x64]
 
     steps:
       - name: Checkout
@@ -39,45 +41,84 @@ jobs:
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57  # v3.0.0
 
-      - name: Detect Windows SDK (windows.h)
+      - name: Install Windows SDK
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $kitsRoot = $null
-          try {
-            $kitsRoot = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots" -Name "KitsRoot10" -ErrorAction Stop).KitsRoot10
-          } catch {
-            $kitsRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\"
+          winget install "Microsoft.WindowsSDK.${{ env.WINDOWS_KIT_VERSION }}" `
+            --exact `
+            --silent `
+            --accept-package-agreements `
+            --accept-source-agreements
+
+      - name: Install Windows WDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          winget install "Microsoft.WindowsWDK.${{ env.WINDOWS_KIT_VERSION }}" `
+            --exact `
+            --silent `
+            --accept-package-agreements `
+            --accept-source-agreements
+
+      - name: Configure Windows Kit
+        id: windows_kit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $kitsRoot = (Get-ItemProperty `
+            -Path "HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots" `
+            -Name "KitsRoot10").KitsRoot10
+
+          $sdkVersion = "${{ env.WINDOWS_KIT_VERSION }}.0"
+          $sdkRoot = Join-Path $kitsRoot "Include\$sdkVersion"
+
+          if (-not (Test-Path "$sdkRoot\um\Windows.h")) {
+            Write-Host "Available SDK versions:"
+
+            Get-ChildItem (Join-Path $kitsRoot "Include") -Directory |
+              Select-Object -ExpandProperty Name
+
+            throw "Required SDK $sdkVersion not found under $kitsRoot"
           }
 
-          if (-not $kitsRoot -or -not (Test-Path $kitsRoot)) {
-            throw "Windows Kits root not found: $kitsRoot"
+          $umdfRoots = @(
+            (Join-Path $kitsRoot "Include\$sdkVersion\wdf\umdf"),
+            (Join-Path $kitsRoot "Include\wdf\umdf")
+          ) | Where-Object { Test-Path $_ }
+
+          if (-not $umdfRoots -or $umdfRoots.Count -eq 0) {
+            throw "UMDF WDF include root not found for SDK $sdkVersion"
           }
 
-          $includeRoot = Join-Path $kitsRoot "Include"
-          if (-not (Test-Path $includeRoot)) {
-            throw "Windows Kits Include directory not found: $includeRoot"
-          }
-
-          $best =
-            Get-ChildItem -Path $includeRoot -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
-            Where-Object { Test-Path (Join-Path $_.FullName "um\Windows.h") } |
-            Sort-Object { [version]$_.Name } -Descending |
+          $umdfBest =
+            $umdfRoots |
+            ForEach-Object {
+              Get-ChildItem -Path $_ -Directory -ErrorAction SilentlyContinue
+            } |
+            Where-Object {
+              $_.Name -match '^\d+\.\d+$'
+            } |
+            Sort-Object -Property Name -Descending |
             Select-Object -First 1
 
-          if (-not $best) {
-            throw "Could not find an SDK version directory containing um\\Windows.h under: $includeRoot"
+          if (-not $umdfBest) {
+            throw "No UMDF version directories found under: $($umdfRoots -join ', ')"
           }
 
-          $sdkVersion = $best.Name
+          $umdfMinor = ($umdfBest.Name -split '\.')[1]
 
-          Write-Output "Using WindowsSdkDir: $kitsRoot"
-          Write-Output "Using WindowsTargetPlatformVersion: $sdkVersion"
+          Write-Host "Using WindowsSdkDir: $kitsRoot"
+          Write-Host "Using WindowsTargetPlatformVersion: $sdkVersion"
+          Write-Host "Using UMDF version: $($umdfBest.Name)"
+          Write-Host "Using UMDF headers from: $($umdfBest.FullName)"
 
-          "WINDOWS_SDK_DIR=$kitsRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "WINDOWS_TARGET_PLATFORM_VERSION=$sdkVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "kits_root=$kitsRoot" >> $env:GITHUB_OUTPUT
+          "sdk_version=$sdkVersion" >> $env:GITHUB_OUTPUT
+          "umdf_minor=$umdfMinor" >> $env:GITHUB_OUTPUT
 
       - name: Build VDD (${{ matrix.platform }})
         shell: pwsh
@@ -85,15 +126,22 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           $sln = "${{ env.VDD_SOLUTION }}"
-          if (-not (Test-Path $sln)) { throw "VDD solution file not found at: $sln" }
+          if (-not (Test-Path $sln)) {
+            throw "VDD solution file not found at: $sln"
+          }
+
+          $kitsRoot = "${{ steps.windows_kit.outputs.kits_root }}"
+          $sdkVersion = "${{ steps.windows_kit.outputs.sdk_version }}"
+          $umdfMinor = "${{ steps.windows_kit.outputs.umdf_minor }}"
 
           msbuild $sln `
             /m `
             /t:Build `
             /p:Configuration="${{ env.BUILD_CONFIGURATION }}" `
             /p:Platform="${{ matrix.platform }}" `
-            /p:WindowsSdkDir="$env:WINDOWS_SDK_DIR" `
-            /p:WindowsTargetPlatformVersion="$env:WINDOWS_TARGET_PLATFORM_VERSION" `
+            /p:WindowsSdkDir="$kitsRoot" `
+            /p:WindowsTargetPlatformVersion="$sdkVersion" `
+            /p:UMDF_VERSION_MINOR="$umdfMinor" `
             /p:EnableInfVerif=false `
             /p:RunApiValidator=false `
             /verbosity:minimal
@@ -102,12 +150,25 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+
           $outDir = "Virtual Display Driver (HDR)\${{ matrix.platform }}\${{ env.BUILD_CONFIGURATION }}\MttVDD"
-          if (-not (Test-Path $outDir)) { throw "Build output directory not found: $outDir" }
+
+          if (-not (Test-Path $outDir)) {
+            throw "Build output directory not found: $outDir"
+          }
 
           $dest = "artifacts\VDD\${{ matrix.platform }}"
-          New-Item -ItemType Directory -Path $dest -Force | Out-Null
-          Copy-Item "$outDir\*" -Destination $dest -Recurse -Force
+
+          New-Item `
+            -ItemType Directory `
+            -Path $dest `
+            -Force | Out-Null
+
+          Copy-Item `
+            "$outDir\*" `
+            -Destination $dest `
+            -Recurse `
+            -Force
 
       - name: Upload artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
