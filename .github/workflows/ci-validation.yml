@@ -18,6 +18,7 @@ concurrency:
 env:
   BUILD_CONFIGURATION: Release
   VDD_SOLUTION: Virtual Display Driver (HDR)/MttVDD.sln
+  WINDOWS_TARGET_PLATFORM_VERSION: 10.0.26100.0
 
 permissions:
   contents: read
@@ -40,13 +41,6 @@ jobs:
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57  # v3.0.0
 
-      - name: Install Windows Driver Kit (IddCx headers)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          choco install windowsdriverkit11 -y --no-progress
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Detect Windows SDK (windows.h)
         shell: pwsh
         run: |
@@ -68,22 +62,23 @@ jobs:
             throw "Windows Kits Include directory not found: $includeRoot"
           }
 
-          $best =
-            Get-ChildItem -Path $includeRoot -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
-            Where-Object { Test-Path (Join-Path $_.FullName "um\Windows.h") } |
-            Sort-Object -Property Name -Descending |
-            Select-Object -First 1
+          $sdkVersion = "${{ env.WINDOWS_TARGET_PLATFORM_VERSION }}"
+          $sdkIncludeRoot = Join-Path $includeRoot $sdkVersion
 
-          if (-not $best) {
-            throw "Could not find an SDK version directory containing um\\Windows.h under: $includeRoot"
+          if (-not (Test-Path (Join-Path $sdkIncludeRoot "um\Windows.h"))) {
+            Write-Output "Available Windows SDK versions:"
+
+            Get-ChildItem -Path $includeRoot -Directory -ErrorAction SilentlyContinue |
+              Where-Object { Test-Path (Join-Path $_.FullName "um\Windows.h") } |
+              Select-Object -ExpandProperty Name
+
+            throw "Required Windows SDK $sdkVersion containing um\\Windows.h was not found under: $includeRoot"
           }
 
-          $sdkVersion = $best.Name
           Write-Output "Using WindowsSdkDir: $kitsRoot"
           Write-Output "Using WindowsTargetPlatformVersion: $sdkVersion"
+
           "WINDOWS_SDK_DIR=$kitsRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "WINDOWS_TARGET_PLATFORM_VERSION=$sdkVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build VDD (${{ matrix.platform }})
         shell: pwsh
