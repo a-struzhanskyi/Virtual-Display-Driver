@@ -18,15 +18,13 @@ concurrency:
 env:
   BUILD_CONFIGURATION: Release
   VDD_SOLUTION: Virtual Display Driver (HDR)/MttVDD.sln
-  WINDOWS_TARGET_PLATFORM_VERSION: 10.0.26100.0
 
 permissions:
   contents: read
 
 jobs:
   build:
-    # The WDK driver build is validated against VS 2022; windows-latest is moving to VS 2026.
-    runs-on: windows-2022
+    runs-on: windows-2025
     strategy:
       fail-fast: false
       matrix:
@@ -62,23 +60,24 @@ jobs:
             throw "Windows Kits Include directory not found: $includeRoot"
           }
 
-          $sdkVersion = "${{ env.WINDOWS_TARGET_PLATFORM_VERSION }}"
-          $sdkIncludeRoot = Join-Path $includeRoot $sdkVersion
-
-          if (-not (Test-Path (Join-Path $sdkIncludeRoot "um\Windows.h"))) {
-            Write-Output "Available Windows SDK versions:"
-
+          $best =
             Get-ChildItem -Path $includeRoot -Directory -ErrorAction SilentlyContinue |
-              Where-Object { Test-Path (Join-Path $_.FullName "um\Windows.h") } |
-              Select-Object -ExpandProperty Name
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+            Where-Object { Test-Path (Join-Path $_.FullName "um\Windows.h") } |
+            Sort-Object { [version]$_.Name } -Descending |
+            Select-Object -First 1
 
-            throw "Required Windows SDK $sdkVersion containing um\\Windows.h was not found under: $includeRoot"
+          if (-not $best) {
+            throw "Could not find an SDK version directory containing um\\Windows.h under: $includeRoot"
           }
+
+          $sdkVersion = $best.Name
 
           Write-Output "Using WindowsSdkDir: $kitsRoot"
           Write-Output "Using WindowsTargetPlatformVersion: $sdkVersion"
 
           "WINDOWS_SDK_DIR=$kitsRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "WINDOWS_TARGET_PLATFORM_VERSION=$sdkVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build VDD (${{ matrix.platform }})
         shell: pwsh
@@ -106,10 +105,12 @@ jobs:
             $umdfRoots |
             ForEach-Object { Get-ChildItem -Path $_ -Directory -ErrorAction SilentlyContinue } |
             Where-Object { $_.Name -match '^\d+\.\d+$' } |
-            Sort-Object -Property Name -Descending |
+            Sort-Object { [version]$_.Name } -Descending |
             Select-Object -First 1
 
-          if (-not $umdfBest) { throw "No UMDF version directories found under: $($umdfRoots -join ', ')" }
+          if (-not $umdfBest) {
+            throw "No UMDF version directories found under: $($umdfRoots -join ', ')"
+          }
 
           $umdfMinor = ($umdfBest.Name -split '\.')[1]
           Write-Output "Using UMDF version: $($umdfBest.Name) (minor=$umdfMinor) from $($umdfBest.FullName)"
