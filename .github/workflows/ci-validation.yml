@@ -18,7 +18,7 @@ concurrency:
 env:
   BUILD_CONFIGURATION: Release
   VDD_SOLUTION: Virtual Display Driver (HDR)/MttVDD.sln
-  WINDOWS_KIT_VERSION: 10.0.26100
+  WINDOWS_KIT_VERSION: 10.0.28000
 
 permissions:
   contents: read
@@ -40,6 +40,19 @@ jobs:
 
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57  # v3.0.0
+
+
+      - name: Install Windows SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          winget install "Microsoft.WindowsSDK.${{ env.WINDOWS_KIT_VERSION }}" `
+            --exact `
+            --silent `
+            --accept-package-agreements `
+            --accept-source-agreements
+
 
       - name: Install Windows WDK
         shell: pwsh
